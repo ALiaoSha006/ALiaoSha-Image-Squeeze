@@ -1,0 +1,6 @@
+PyQt5>=5.15
+Pillow>=10.0
+numpy>=1.24
+pyoxipng>=9.0
+pywin32>=300; sys_platform == "win32"
+pyinstaller>=6.0
