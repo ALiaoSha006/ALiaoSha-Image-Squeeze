@@ -65,7 +65,7 @@ python build.py
 
 ## 许可证
 
-本项目为独立实现，未复制 Caesium / ALiaoSha-Image-Compressor 的 GPL（强制开源许可证）代码。项目功能设计参考了 Caesium / ALiaoSha-Image-Compressor 与 [Recompressor](https://zh.recompressor.com/) 的公开原理说明，并在此基础上用 Python 重新实现。本项目采用 **MIT（宽松开源许可证）**，使用时请保留作者声明。详细见 [LICENSE](LICENSE)。
+本项目为独立实现，功能设计参考了 Caesium / ALiaoSha-Image-Compressor 与 [Recompressor](https://zh.recompressor.com/) 的公开原理说明，并在此基础上用 Python 重新实现。本项目采用 **MIT（宽松开源许可证）**，使用时请保留作者声明。详细见 [LICENSE](LICENSE)。
 
 第三方组件：
 - **MozJPEG / libjpeg-turbo（cjpeg-static.exe 与 jpegtran-shared.exe / jpeg62.dll）**：BSD 风格许可证（IJG / Modified BSD / zlib），详见 `licenses/MozJPEG-LICENSE.md`。jpegtran 作为独立外部进程调用，不链接进本项目代码；调用时使用「不创建控制台窗口」标志，压缩与预览时不会闪出命令行窗口。
