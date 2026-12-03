@@ -2,6 +2,10 @@
 
 一款可控的本地图片压缩工具。所有处理都在本机完成，不联网、不上传。
 
+<p align="center">
+  <img src=".Screenshot/001.png" width="500">
+</p>
+
 ## 三种模式
 
 **画质模式**按当前画质输出、忽略体积大小；
@@ -75,3 +79,7 @@ python build.py
 ## 作者
 
 ALiaoSha
+
+<p align="center">
+  <img src=".Screenshot/002.png" width="400">
+</p>
