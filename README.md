@@ -3,7 +3,7 @@
 一款可控的本地图片压缩工具。所有处理都在本机完成，不联网、不上传。
 
 <p align="center">
-  <img src=".Screenshot/001.png" width="500">
+  <img src=".Screenshot/001.png" width="900">
 </p>
 
 ## 三种模式
