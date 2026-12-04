@@ -1,4 +1,4 @@
-# ALiaoSha-Image-Squeeze
+# ALiaoSha-Image-Squeeze：本地可控图片压缩转换格式工具
 
 一款可控的本地图片压缩工具。所有处理都在本机完成，不联网、不上传。
 
