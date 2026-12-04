@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import sys
+import tempfile
 import time
 from io import BytesIO
 from pathlib import Path
@@ -30,12 +32,12 @@ from PyQt5.QtWidgets import (
 from compressor import (
     INPUT_EXTENSIONS, SIZE_TOLERANCE, Settings, compress_file,
     compress_lossless_jpeg, compress_to_bytes, compute_metrics,
-    fit_to_target, format_size, read_animation, resolve_format,
+    fit_to_target, format_size, output_path_for, read_animation, resolve_format,
     resolve_lossless_format
 )
 
 APP_NAME = "ALiaoSha-Image-Squeeze"
-APP_VERSION = "v1.0.0"
+APP_VERSION = "v1.2.0"
 AUTHOR = "ALiaoSha"
 
 
@@ -655,9 +657,11 @@ class PreviewWorker(QThread):
     failed = pyqtSignal(str, int, str)
     progress = pyqtSignal(int, int, str)  # generation, 百分比, 阶段文字
 
-    def __init__(self, path: str, settings: Settings, generation: int, parent=None):
+    def __init__(self, path: str, settings: Settings, generation: int, parent=None,
+                 source_override: str | None = None):
         super().__init__(parent)
-        self.path = path
+        self.path = path                      # 界面列表里的原始路径（信号仍用它）
+        self.source_override = source_override  # 覆盖模式下改从临时备份读原图
         self.settings = settings
         self.generation = generation
         self._cancelled = False
@@ -672,7 +676,8 @@ class PreviewWorker(QThread):
     def run(self):
         try:
             self._step(5, "读取图片")
-            source = Path(self.path)
+            # 覆盖模式下优先读备份，保证「替换前原图 vs 压缩结果」的前后对比一直有效。
+            source = Path(self.source_override or self.path)
             original_size = source.stat().st_size
             with Image.open(source) as image:
                 image.load()
@@ -917,10 +922,13 @@ class CompressWorker(QThread):
     all_done = pyqtSignal(list)
     progress = pyqtSignal(int, str)  # 总进度百分比, 阶段文字
 
-    def __init__(self, paths: list, settings: Settings, parent=None):
+    def __init__(self, paths: list, settings: Settings, parent=None,
+                 source_overrides: dict | None = None):
         super().__init__(parent)
         self.paths = paths
         self.settings = settings
+        # 覆盖模式：原图已备份到临时目录，读取走备份，输出路径仍按原文件算。
+        self.source_overrides = source_overrides or {}
         self._cancelled = False
 
     def cancel(self):
@@ -937,7 +945,11 @@ class CompressWorker(QThread):
                 overall = int((i * 100 + percent) / total)
                 self.progress.emit(min(100, overall), f"第 {i + 1}/{total} 张：{text}")
             try:
-                result = compress_file(Path(path), self.settings, progress=report)
+                real_path = self.source_overrides.get(path, path)
+                result = compress_file(
+                    Path(real_path), self.settings, progress=report,
+                    output_source=Path(path),
+                )
             except Exception as exc:
                 result = {
                     "path": str(path), "original_size": 0, "compressed_size": 0,
@@ -974,6 +986,10 @@ class MainWindow(QMainWindow):
         self.candidate_worker = None
         self._candidate_auto_set = False
         self.results: list = []
+        # 直接替换原文件前，把原图备份到临时目录：
+        # 1) 压缩过程不读写同一个文件；2) 压缩后前后预览仍能拿到原始图。
+        self._backup_root: str | None = None
+        self._source_backups: dict[str, str] = {}
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.timeout.connect(self._start_preview)
@@ -1346,8 +1362,16 @@ class MainWindow(QMainWindow):
 
         right_layout.addWidget(section_label("后缀"))
         right_layout.addWidget(hline())
+        self.use_suffix_check = QCheckBox("使用后缀（关闭则直接替换原文件）")
+        self.use_suffix_check.setChecked(True)
+        self.use_suffix_check.setToolTip(
+            "关闭后输出文件名不追加后缀；若输出到源目录且格式一致，"
+            "压缩前会弹窗确认是否覆盖源文件"
+        )
+        right_layout.addWidget(self.use_suffix_check)
         self.suffix_edit = QLineEdit("_squeezed")
         right_layout.addWidget(self.suffix_edit)
+        self.use_suffix_check.toggled.connect(self._on_use_suffix_changed)
 
         # 所有影响压缩结果的控件都要触发预览重算。
         # 之前只有模式下拉接了信号，质量/无损/优化级别等改了预览不会更新。
@@ -2009,6 +2033,23 @@ class MainWindow(QMainWindow):
 
     # ---------- 设置收集 ----------
 
+    def _clear_source_backups(self):
+        """清理上一轮覆盖任务的临时原图备份（退出程序时也会调用）。"""
+        self._source_backups.clear()
+        if self._backup_root:
+            shutil.rmtree(self._backup_root, ignore_errors=True)
+            self._backup_root = None
+
+    def closeEvent(self, event):
+        self._clear_source_backups()
+        super().closeEvent(event)
+
+    def _on_use_suffix_changed(self, checked: bool):
+        """关闭后缀后禁用后缀输入框，并按新的输出路径规则刷新预览。"""
+        self.suffix_edit.setEnabled(checked)
+        self._last_preview_key = None
+        self.schedule_preview()
+
     def collect_settings(self) -> Settings:
         settings = Settings()
         mode_index = self.mode_combo.currentIndex()
@@ -2048,7 +2089,8 @@ class MainWindow(QMainWindow):
         settings.keep_modified = self.keep_modified_check.isChecked()
         settings.keep_accessed = self.keep_accessed_check.isChecked()
         settings.keep_dates = False
-        settings.suffix = self.suffix_edit.text()
+        settings.use_suffix = self.use_suffix_check.isChecked()
+        settings.suffix = self.suffix_edit.text() if settings.use_suffix else ""
         return settings
 
     # ---------- 预览 ----------
@@ -2083,8 +2125,9 @@ class MainWindow(QMainWindow):
         if not path or not Path(path).is_file():
             return
         settings = self.collect_settings()
+        backup = self._source_backups.get(path)
         key = (
-            path, repr(vars(settings)), self.diff_factor_combo.currentText(),
+            path, backup, repr(vars(settings)), self.diff_factor_combo.currentText(),
             self.compare.mode,
         )
         if key == self._last_preview_key:
@@ -2097,7 +2140,9 @@ class MainWindow(QMainWindow):
         generation = self._preview_generation
         if self.preview_worker is not None and self.preview_worker.isRunning():
             self.preview_worker.cancel()
-        worker = PreviewWorker(path, settings, generation, self)
+        worker = PreviewWorker(
+            path, settings, generation, self, source_override=backup
+        )
         worker.progress.connect(self._on_preview_progress)
         worker.ready.connect(self._on_preview_ready)
         worker.failed.connect(self._on_preview_failed)
@@ -2308,6 +2353,46 @@ class MainWindow(QMainWindow):
             for row in range(self.table.rowCount())
             if self.table.item(row, 0)
         ]
+
+        # 关闭后缀 + 输出到源目录时，先算出真正会被覆盖的文件，弹窗确认。
+        # 只有输出路径与原路径完全一致才算覆盖（跨格式输出换扩展名不算）。
+        self._clear_source_backups()
+        if not settings.use_suffix and settings.same_folder:
+            overwrite_paths = []
+            for path in paths:
+                try:
+                    fmt, _, _ = resolve_lossless_format(settings, Path(path))
+                    out = output_path_for(Path(path), settings, fmt)
+                    if out.resolve() == Path(path).resolve():
+                        overwrite_paths.append(path)
+                except Exception:
+                    continue
+            if overwrite_paths:
+                sample = "\n".join(
+                    "  · " + Path(p).name for p in overwrite_paths[:6]
+                )
+                more = (
+                    f"\n  …… 还有 {len(overwrite_paths) - 6} 个"
+                    if len(overwrite_paths) > 6 else ""
+                )
+                reply = QMessageBox.warning(
+                    self, APP_NAME,
+                    f"以下 {len(overwrite_paths)} 个文件将被压缩结果直接覆盖，"
+                    f"原文件无法恢复：\n\n{sample}{more}\n\n确认继续压缩吗？",
+                    QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Cancel,
+                )
+                if reply != QMessageBox.Ok:
+                    self.statusBar().showMessage("已取消压缩，原文件未改动")
+                    return
+                # 备份原图到临时目录：压缩从备份读，输出仍写回原路径；
+                # 之后的预览也读备份，前后对比不会因为原文件被替换而失效。
+                root = tempfile.mkdtemp(prefix="ALS_orig_")
+                self._backup_root = root
+                for index, path in enumerate(overwrite_paths):
+                    backup = Path(root) / f"{index:04d}_{Path(path).name}"
+                    shutil.copy2(path, backup)
+                    self._source_backups[path] = str(backup)
+
         self.results = []
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -2323,7 +2408,9 @@ class MainWindow(QMainWindow):
             else:
                 info_item.setText("压缩中...")
         self.table.viewport().update()
-        self.worker = CompressWorker(paths, settings, self)
+        self.worker = CompressWorker(
+            paths, settings, self, source_overrides=self._source_backups
+        )
         self.worker.progress.connect(self._on_compress_progress)
         self.worker.item_done.connect(self._on_item_done)
         self.worker.all_done.connect(self._on_all_done)

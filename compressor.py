@@ -198,6 +198,7 @@ class Settings:
     keep_accessed: bool = False      # 保留访问时间
 
     suffix: str = "_squeezed"
+    use_suffix: bool = True  # 关闭时输出文件名不追加后缀，同目录输出会覆盖源文件
 
     def target_bytes(self, original_size: int) -> Optional[int]:
         """只在大小模式返回输出上限字节数；画质模式返回 None，保证体积设置不参与。"""
@@ -768,12 +769,14 @@ def compute_metrics(original: Image.Image, compressed: Image.Image) -> Dict[str,
 
 
 def output_path_for(source: Path, settings: Settings, fmt: str) -> Path:
-    """计算输出路径。同目录模式下强制加后缀，避免覆盖原图。"""
+    """计算输出路径。
+
+    use_suffix=False 时不追加后缀；此时若输出到源目录且格式一致，
+    target 会与 source 相同，即直接替换源文件（界面需先弹窗确认）。
+    """
     pillow_format, ext = FORMAT_MAP.get(fmt, ("PNG", ".png"))
     del pillow_format
-    suffix = settings.suffix
-    if settings.same_folder and not suffix:
-        suffix = "_squeezed"
+    suffix = settings.suffix if settings.use_suffix else ""
     name = source.stem + suffix + ext
     if settings.same_folder:
         return source.with_name(name)
@@ -841,11 +844,15 @@ def _copy_file_times(source: Path, target: Path, stat_result,
         pass
 
 
-def compress_file(source: Path, settings: Settings, progress=None) -> dict:
+def compress_file(source: Path, settings: Settings, progress=None,
+                  output_source: Optional[Path] = None) -> dict:
     """压缩单个文件，返回给界面显示所需的所有信息。
 
     progress: 可选回调 progress(percent: int, text: str)，用于界面显示分阶段进度。
               默认 None，不影响已有调用。
+    output_source: 可选。覆盖模式下 source 是临时目录里的原图备份，
+                   这里传真正的目标源文件，用于计算输出路径与文件时间。
+                   不传时等价于 source（兼容原有调用）。
     """
     def report(percent: int, text: str):
         if progress is not None:
@@ -855,6 +862,7 @@ def compress_file(source: Path, settings: Settings, progress=None) -> dict:
                 pass
 
     source = Path(source)
+    real_source = Path(output_source) if output_source else source
     report(5, "读取图片")
     stat = source.stat()
     fmt, format_note, skip_policy = resolve_lossless_format(settings, source)
@@ -942,7 +950,7 @@ def compress_file(source: Path, settings: Settings, progress=None) -> dict:
         or (skip_policy == "normal" and settings.skip_if_bigger)
     )
     result = {
-        "path": str(source),
+        "path": str(real_source),
         "format": fmt,
         "original_size": stat.st_size,
         "compressed_size": len(data),
@@ -970,11 +978,12 @@ def compress_file(source: Path, settings: Settings, progress=None) -> dict:
         return result
 
     report(90, "写出文件")
-    out = output_path_for(source, settings, fmt)
+    out = output_path_for(real_source, settings, fmt)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
     if (settings.keep_created or settings.keep_modified or settings.keep_accessed
             or settings.keep_dates):
+        # 覆盖模式下从临时备份读取原始时间；直接写回被覆盖文件会把时间刷成当前时间。
         _copy_file_times(
             source, out, stat,
             keep_created=settings.keep_created or settings.keep_dates,
@@ -983,10 +992,17 @@ def compress_file(source: Path, settings: Settings, progress=None) -> dict:
         )
     result["output_path"] = str(out)
     if settings.move_original:
-        try:
-            source.unlink()
-            note = "已移除原文件"
-        except OSError as exc:
-            note = f"原文件移除失败：{exc}"
-        result["info"] = "；".join([note] + notes)
+        # 覆盖模式下 out 就是原文件，删掉它会把刚写好的压缩结果一起删掉。
+        if out.resolve() == real_source.resolve():
+            note = "已直接替换原文件（不再删除原文件）"
+            result["info"] = "；".join([note] + notes)
+        else:
+            try:
+                real_source.unlink()
+                note = "已移除原文件"
+            except OSError as exc:
+                note = f"原文件移除失败：{exc}"
+            result["info"] = "；".join([note] + notes)
+    elif out.resolve() == real_source.resolve():
+        result["info"] = "；".join(["已直接替换原文件"] + notes)
     return result
